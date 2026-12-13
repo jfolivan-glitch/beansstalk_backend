@@ -11,6 +11,7 @@ import { DatabaseService } from '../database/database.service';
 export class ProductsService {
   constructor(private readonly db: DatabaseService) {}
 
+  // GET ALL PRODUCTS
   async findAll() {
     return this.db.query(
       `SELECT
@@ -31,6 +32,7 @@ export class ProductsService {
     );
   }
 
+  // GET PRODUCT BY ID
   async findOne(id: number) {
     const rows = await this.db.query<any[]>(
       `SELECT
@@ -58,9 +60,14 @@ export class ProductsService {
     return rows[0];
   }
 
+  // VALIDATE CATEGORY
   private async validateCategory(categoryId: any) {
-    if (categoryId === null || categoryId === undefined) {
-      return;
+    if (
+      categoryId === null ||
+      categoryId === undefined ||
+      categoryId === ''
+    ) {
+      return null;
     }
 
     const id = Number(categoryId);
@@ -77,15 +84,20 @@ export class ProductsService {
     if (!rows.length) {
       throw new BadRequestException('Category does not exist');
     }
+
+    return id;
   }
 
+  // VALIDATE PRODUCT DATA
   private validateProduct(body: any) {
     const name = String(body.product_name ?? '').trim();
     const price = Number(body.price);
-    const stock = Number(body.stock);
+    const stock = Number(body.stock ?? 0);
 
     if (!name) {
-      throw new BadRequestException('product_name is required');
+      throw new BadRequestException(
+        'product_name is required',
+      );
     }
 
     if (!Number.isFinite(price) || price < 0) {
@@ -99,7 +111,9 @@ export class ProductsService {
     const status = body.status ?? 'active';
 
     if (!['active', 'inactive'].includes(status)) {
-      throw new BadRequestException('Invalid product status');
+      throw new BadRequestException(
+        'Invalid product status',
+      );
     }
 
     return {
@@ -113,17 +127,16 @@ export class ProductsService {
     };
   }
 
+  // CREATE PRODUCT
   async create(body: any) {
-    const product = this.validateProduct({
-      ...body,
-      stock: body.stock ?? 0,
-    });
+    const product = this.validateProduct(body);
 
-    await this.validateCategory(product.category_id);
+    product.category_id = await this.validateCategory(
+      product.category_id,
+    );
 
     const result: any = await this.db.query(
-      `INSERT INTO products
-      (
+      `INSERT INTO products (
         product_name,
         description,
         price,
@@ -131,8 +144,7 @@ export class ProductsService {
         image_url,
         stock,
         status
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
         product.product_name,
         product.description,
@@ -150,12 +162,15 @@ export class ProductsService {
     };
   }
 
+  // UPDATE PRODUCT (PUT)
   async update(id: number, body: any) {
     await this.findOne(id);
 
     const product = this.validateProduct(body);
 
-    await this.validateCategory(product.category_id);
+    product.category_id = await this.validateCategory(
+      product.category_id,
+    );
 
     await this.db.query(
       `UPDATE products SET
@@ -185,6 +200,7 @@ export class ProductsService {
     };
   }
 
+  // DELETE PRODUCT
   async remove(id: number) {
     await this.findOne(id);
 
