@@ -12,6 +12,31 @@ import { DatabaseService } from '../database/database.service';
 export class PaymentsService {
   constructor(private readonly db: DatabaseService) {}
 
+  // GET CUSTOMER ID
+  private async getCustomerId(user: any): Promise<number> {
+    if (user.customerId) {
+      return Number(user.customerId);
+    }
+
+    if (user.email) {
+      const customers = await this.db.query<any[]>(
+        `SELECT id
+         FROM customers
+         WHERE email = ?
+         LIMIT 1`,
+        [user.email],
+      );
+
+      if (customers.length) {
+        return Number(customers[0].id);
+      }
+    }
+
+    throw new NotFoundException(
+      'Customer record not found. Please link your account to a customer record.',
+    );
+  }
+
   // GET ALL PAYMENTS
   async findAll(user: any) {
     if (user.role === 'admin') {
@@ -225,28 +250,28 @@ export class PaymentsService {
     };
   }
 
-  // FIND CUSTOMER ID
-  private async getCustomerId(user: any): Promise<number> {
-    if (user.customerId) {
-      return Number(user.customerId);
-    }
-
-    if (user.email) {
-      const customers = await this.db.query<any[]>(
-        `SELECT id
-         FROM customers
-         WHERE email = ?
-         LIMIT 1`,
-        [user.email],
-      );
-
-      if (customers.length) {
-        return Number(customers[0].id);
-      }
-    }
-
-    throw new NotFoundException(
-      'Customer record not found. Please link your account to a customer record.',
+  // DELETE PAYMENT
+  async remove(id: number) {
+    const existing = await this.db.query<any[]>(
+      `SELECT id
+       FROM payments
+       WHERE id = ?`,
+      [id],
     );
+
+    if (!existing.length) {
+      throw new NotFoundException('Payment not found');
+    }
+
+    await this.db.query(
+      `DELETE FROM payments
+       WHERE id = ?`,
+      [id],
+    );
+
+    return {
+      message: 'Payment deleted successfully',
+      paymentId: id,
+    };
   }
 }
