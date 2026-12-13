@@ -16,27 +16,41 @@ export class PaymentsService {
   async findAll(user: any) {
     if (user.role === 'admin') {
       return this.db.query(
-        `SELECT p.*, o.user_id
+        `SELECT
+           p.*,
+           o.customerId,
+           o.totalAmount,
+           o.status AS orderStatus
          FROM payments p
          JOIN orders o ON o.id = p.order_id
          ORDER BY p.id DESC`,
       );
     }
 
+    const customerId = await this.getCustomerId(user);
+
     return this.db.query(
-      `SELECT p.*
+      `SELECT
+         p.*,
+         o.customerId,
+         o.totalAmount,
+         o.status AS orderStatus
        FROM payments p
        JOIN orders o ON o.id = p.order_id
-       WHERE o.user_id = ?
+       WHERE o.customerId = ?
        ORDER BY p.id DESC`,
-      [user.id],
+      [customerId],
     );
   }
 
   // GET PAYMENT BY ID
   async findOne(id: number, user: any) {
     const result = await this.db.query<any[]>(
-      `SELECT p.*, o.user_id, o.total_amount
+      `SELECT
+         p.*,
+         o.customerId,
+         o.totalAmount,
+         o.status AS orderStatus
        FROM payments p
        JOIN orders o ON o.id = p.order_id
        WHERE p.id = ?`,
@@ -49,11 +63,12 @@ export class PaymentsService {
 
     const payment = result[0];
 
-    if (
-      user.role !== 'admin' &&
-      Number(payment.user_id) !== Number(user.id)
-    ) {
-      throw new ForbiddenException('Access denied');
+    if (user.role !== 'admin') {
+      const customerId = await this.getCustomerId(user);
+
+      if (Number(payment.customerId) !== customerId) {
+        throw new ForbiddenException('Access denied');
+      }
     }
 
     return payment;
@@ -68,7 +83,9 @@ export class PaymentsService {
     }
 
     const orders = await this.db.query<any[]>(
-      'SELECT * FROM orders WHERE id = ?',
+      `SELECT *
+       FROM orders
+       WHERE id = ?`,
       [orderId],
     );
 
@@ -78,27 +95,28 @@ export class PaymentsService {
 
     const order = orders[0];
 
-    if (
-      user.role !== 'admin' &&
-      Number(order.user_id) !== Number(user.id)
-    ) {
-      throw new ForbiddenException('Access denied');
+    if (user.role !== 'admin') {
+      const customerId = await this.getCustomerId(user);
+
+      if (Number(order.customerId) !== customerId) {
+        throw new ForbiddenException('Access denied');
+      }
     }
 
-    if (order.order_status === 'cancelled') {
+    if (order.status === 'cancelled') {
       throw new BadRequestException(
         'Cannot pay for a cancelled order',
       );
     }
 
     const amount = Number(
-      body.amount ?? order.total_amount,
+      body.amount ?? order.totalAmount,
     );
 
     if (
       !Number.isFinite(amount) ||
       amount <= 0 ||
-      amount !== Number(order.total_amount)
+      amount !== Number(order.totalAmount)
     ) {
       throw new BadRequestException(
         'Payment amount must match order total',
@@ -123,9 +141,9 @@ export class PaymentsService {
     }
 
     const existing = await this.db.query<any[]>(
-      `SELECT id FROM payments
-       WHERE order_id = ?
-       AND payment_status IN ('pending', 'paid')`,
+      `SELECT id
+       FROM payments
+       WHERE order_id = ?`,
       [orderId],
     );
 
@@ -137,8 +155,13 @@ export class PaymentsService {
 
     const result: any = await this.db.query(
       `INSERT INTO payments
-       (order_id, payment_method, amount,
-        payment_status, transaction_reference)
+       (
+         order_id,
+         payment_method,
+         amount,
+         payment_status,
+         transaction_reference
+       )
        VALUES (?, ?, ?, 'pending', ?)`,
       [
         orderId,
@@ -150,7 +173,10 @@ export class PaymentsService {
 
     return {
       message: 'Payment created successfully',
-      payment_id: result.insertId,
+      paymentId: result.insertId,
+      orderId,
+      amount,
+      payment_method: method,
       payment_status: 'pending',
     };
   }
@@ -170,58 +196,57 @@ export class PaymentsService {
       );
     }
 
-    await this.findOne(id, {
-      id: 0,
-      role: 'admin',
-    });
-
-    await this.db.query(
-      `UPDATE payments
-       SET payment_status = ?,
-       paid_at = IF(? = 'paid', CURRENT_TIMESTAMP, paid_at)
-       WHERE id = ?`,
-      [
-        body.payment_status,
-        body.payment_status,
-        id,
-      ],
-    );
-
-    return {
-      message: 'Payment status updated successfully',
-      payment: await this.findOne(id, {
-        id: 0,
-        role: 'admin',
-      }),
-    };
-  }
-
-  // DELETE PAYMENT
-  async remove(id: number) {
-    const rows = await this.db.query<any[]>(
-      `SELECT id, payment_status
+    const existing = await this.db.query<any[]>(
+      `SELECT id
        FROM payments
        WHERE id = ?`,
       [id],
     );
 
-    if (!rows.length) {
+    if (!existing.length) {
       throw new NotFoundException('Payment not found');
     }
 
-    if (rows[0].payment_status === 'paid') {
-      throw new BadRequestException(
-        'Paid payments cannot be deleted',
-      );
-    }
-
     await this.db.query(
-      'DELETE FROM payments WHERE id = ?',
-      [id],
+      `UPDATE payments
+       SET payment_status = ?,
+           paid_at = CASE
+             WHEN ? = 'paid' THEN CURRENT_TIMESTAMP
+             ELSE paid_at
+           END
+       WHERE id = ?`,
+      [body.payment_status, body.payment_status, id],
     );
 
     return {
-      message: 'Payment deleted successfully',
+      message: 'Payment status updated successfully',
+      paymentId: id,
+      payment_status: body.payment_status,
     };
+  }
+
+  // FIND CUSTOMER ID
+  private async getCustomerId(user: any): Promise<number> {
+    if (user.customerId) {
+      return Number(user.customerId);
+    }
+
+    if (user.email) {
+      const customers = await this.db.query<any[]>(
+        `SELECT id
+         FROM customers
+         WHERE email = ?
+         LIMIT 1`,
+        [user.email],
+      );
+
+      if (customers.length) {
+        return Number(customers[0].id);
+      }
+    }
+
+    throw new NotFoundException(
+      'Customer record not found. Please link your account to a customer record.',
+    );
   }
 }

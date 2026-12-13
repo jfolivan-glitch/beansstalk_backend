@@ -12,46 +12,87 @@ import { DatabaseService } from '../database/database.service';
 export class OrdersService {
   constructor(private readonly db: DatabaseService) {}
 
-  async findAll(user: any) {
-    if (user.role === 'admin') {
-      return this.db.query(
-        `SELECT o.*, u.username, u.full_name
-         FROM orders o
-         JOIN users u ON u.id = o.user_id
-         ORDER BY o.id DESC`,
-      );
+  // GET CUSTOMER ID
+  private async getCustomerId(user: any): Promise<number> {
+    if (user.customerId) {
+      return Number(user.customerId);
     }
 
-    return this.db.query(
-      'SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC',
-      [user.id],
+    if (user.email) {
+      const customers = await this.db.query<any[]>(
+        `SELECT id
+         FROM customers
+         WHERE email = ?
+         LIMIT 1`,
+        [user.email],
+      );
+
+      if (customers.length) {
+        return Number(customers[0].id);
+      }
+    }
+
+    throw new NotFoundException(
+      'Customer record not found. Please link your account to a customer record.',
     );
   }
 
+  // GET ALL ORDERS
+  async findAll(user: any) {
+    if (user.role === 'admin') {
+      return this.db.query(
+        `SELECT *
+         FROM orders
+         ORDER BY id DESC`,
+      );
+    }
+
+    const customerId = await this.getCustomerId(user);
+
+    return this.db.query(
+      `SELECT *
+       FROM orders
+       WHERE customerId = ?
+       ORDER BY id DESC`,
+      [customerId],
+    );
+  }
+
+  // GET ORDER BY ID
   async findOne(id: number, user: any) {
-    const result = await this.db.query<any[]>(
-      'SELECT * FROM orders WHERE id = ?',
+    const orders = await this.db.query<any[]>(
+      `SELECT *
+       FROM orders
+       WHERE id = ?`,
       [id],
     );
 
-    if (!result.length) {
+    if (!orders.length) {
       throw new NotFoundException('Order not found');
     }
 
-    const order = result[0];
+    const order = orders[0];
 
-    if (
-      user.role !== 'admin' &&
-      Number(order.user_id) !== Number(user.id)
-    ) {
-      throw new ForbiddenException('Access denied');
+    if (user.role !== 'admin') {
+      const customerId = await this.getCustomerId(user);
+
+      if (Number(order.customerId) !== customerId) {
+        throw new ForbiddenException('Access denied');
+      }
     }
 
     const items = await this.db.query(
-      `SELECT oi.*, p.product_name
+      `SELECT
+         oi.id,
+         oi.quantity,
+         oi.unitPrice,
+         oi.subtotal,
+         oi.orderId,
+         oi.productId,
+         p.product_name
        FROM order_items oi
-       JOIN products p ON p.id = oi.product_id
-       WHERE oi.order_id = ?`,
+       JOIN products p ON p.id = oi.productId
+       WHERE oi.orderId = ?`,
       [id],
     );
 
@@ -61,28 +102,15 @@ export class OrdersService {
     };
   }
 
+  // CREATE ORDER
   async create(user: any, body: any) {
-    const allowedTypes = [
-      'dine_in',
-      'takeaway',
-      'delivery',
-    ];
-
-    if (
-      body.order_type !== undefined &&
-      !allowedTypes.includes(body.order_type)
-    ) {
-      throw new BadRequestException('Invalid order_type');
-    }
-
-    if (
-      !Array.isArray(body.items) ||
-      body.items.length === 0
-    ) {
+    if (!Array.isArray(body.items) || body.items.length === 0) {
       throw new BadRequestException(
         'At least one order item is required',
       );
     }
+
+    const customerId = await this.getCustomerId(user);
 
     const connection = await this.db.getPool().getConnection();
 
@@ -94,7 +122,7 @@ export class OrdersService {
 
       for (const item of body.items) {
         const quantity = Number(item.quantity);
-        const productId = Number(item.product_id);
+        const productId = Number(item.productId ?? item.product_id);
 
         if (
           !Number.isInteger(quantity) ||
@@ -103,7 +131,7 @@ export class OrdersService {
           productId < 1
         ) {
           throw new BadRequestException(
-            'Invalid product_id or item quantity',
+            'Invalid product ID or quantity',
           );
         }
 
@@ -131,41 +159,36 @@ export class OrdersService {
         }
 
         const price = Number(products[0].price);
-        const subtotal = price * quantity;
+        const subtotal = Number((price * quantity).toFixed(2));
 
         total += subtotal;
 
         normalizedItems.push({
-          product_id: productId,
+          productId,
           quantity,
-          unit_price: price,
+          unitPrice: price,
           subtotal,
         });
       }
 
       const [order]: any = await connection.execute(
         `INSERT INTO orders
-        (user_id, total_amount, order_status, order_type, notes)
-        VALUES (?, ?, 'pending', ?, ?)`,
-        [
-          user.id,
-          total,
-          body.order_type ?? 'takeaway',
-          body.notes ?? null,
-        ],
+         (totalAmount, status, customerId)
+         VALUES (?, 'pending', ?)`,
+        [Number(total.toFixed(2)), customerId],
       );
 
       for (const item of normalizedItems) {
         await connection.execute(
           `INSERT INTO order_items
-          (order_id, product_id, quantity, unit_price, subtotal)
-          VALUES (?, ?, ?, ?, ?)`,
+           (quantity, unitPrice, subtotal, orderId, productId)
+           VALUES (?, ?, ?, ?, ?)`,
           [
-            order.insertId,
-            item.product_id,
             item.quantity,
-            item.unit_price,
+            item.unitPrice,
             item.subtotal,
+            order.insertId,
+            item.productId,
           ],
         );
 
@@ -173,20 +196,7 @@ export class OrdersService {
           `UPDATE products
            SET stock = stock - ?
            WHERE id = ?`,
-          [item.quantity, item.product_id],
-        );
-
-        await connection.execute(
-          `INSERT INTO inventory
-          (product_id, quantity_change, movement_type,
-           reference_type, reference_id, notes)
-          VALUES (?, ?, 'sale', 'order', ?, ?)`,
-          [
-            item.product_id,
-            -item.quantity,
-            order.insertId,
-            'Order sale',
-          ],
+          [item.quantity, item.productId],
         );
       }
 
@@ -194,9 +204,10 @@ export class OrdersService {
 
       return {
         message: 'Order placed successfully',
-        order_id: order.insertId,
-        total_amount: Number(total.toFixed(2)),
-        order_status: 'pending',
+        orderId: order.insertId,
+        customerId,
+        totalAmount: Number(total.toFixed(2)),
+        status: 'pending',
       };
     } catch (error) {
       await connection.rollback();
@@ -206,6 +217,7 @@ export class OrdersService {
     }
   }
 
+  // UPDATE ORDER STATUS
   async updateStatus(id: number, body: any) {
     const allowedStatuses = [
       'pending',
@@ -216,7 +228,7 @@ export class OrdersService {
       'cancelled',
     ];
 
-    if (!allowedStatuses.includes(body.order_status)) {
+    if (!allowedStatuses.includes(body.status)) {
       throw new BadRequestException(
         'Invalid order status',
       );
@@ -228,7 +240,7 @@ export class OrdersService {
       await connection.beginTransaction();
 
       const [orders]: any = await connection.execute(
-        `SELECT id, order_status
+        `SELECT id, status
          FROM orders
          WHERE id = ?
          FOR UPDATE`,
@@ -239,11 +251,11 @@ export class OrdersService {
         throw new NotFoundException('Order not found');
       }
 
-      const previousStatus = orders[0].order_status;
+      const previousStatus = orders[0].status;
 
       if (
         previousStatus === 'cancelled' &&
-        body.order_status !== 'cancelled'
+        body.status !== 'cancelled'
       ) {
         throw new BadRequestException(
           'A cancelled order cannot be reopened',
@@ -251,13 +263,13 @@ export class OrdersService {
       }
 
       if (
-        body.order_status === 'cancelled' &&
+        body.status === 'cancelled' &&
         previousStatus !== 'cancelled'
       ) {
         const [items]: any = await connection.execute(
-          `SELECT product_id, quantity
+          `SELECT productId, quantity
            FROM order_items
-           WHERE order_id = ?`,
+           WHERE orderId = ?`,
           [id],
         );
 
@@ -266,35 +278,24 @@ export class OrdersService {
             `UPDATE products
              SET stock = stock + ?
              WHERE id = ?`,
-            [item.quantity, item.product_id],
-          );
-
-          await connection.execute(
-            `INSERT INTO inventory
-            (product_id, quantity_change, movement_type,
-             reference_type, reference_id, notes)
-            VALUES (?, ?, 'adjustment', 'order', ?, ?)`,
-            [
-              item.product_id,
-              item.quantity,
-              id,
-              'Cancelled order stock return',
-            ],
+            [item.quantity, item.productId],
           );
         }
       }
 
       await connection.execute(
         `UPDATE orders
-         SET order_status = ?
+         SET status = ?
          WHERE id = ?`,
-        [body.order_status, id],
+        [body.status, id],
       );
 
       await connection.commit();
 
       return {
         message: 'Order status updated successfully',
+        orderId: id,
+        status: body.status,
       };
     } catch (error) {
       await connection.rollback();
