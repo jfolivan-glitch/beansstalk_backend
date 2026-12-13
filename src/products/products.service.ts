@@ -3,8 +3,8 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  ConflictException,
 } from '@nestjs/common';
+
 import { DatabaseService } from '../database/database.service';
 
 @Injectable()
@@ -13,19 +13,41 @@ export class ProductsService {
 
   async findAll() {
     return this.db.query(
-      `SELECT p.*, c.name AS category_name
-       FROM products p
-       LEFT JOIN categories c ON c.id = p.category_id
-       ORDER BY p.id DESC`,
+      `SELECT
+        p.id,
+        p.product_name,
+        p.description,
+        p.price,
+        p.category_id,
+        p.image_url,
+        p.stock,
+        p.status,
+        p.createdAt,
+        p.updatedAt,
+        c.name AS category_name
+      FROM products p
+      LEFT JOIN categories c ON c.id = p.category_id
+      ORDER BY p.id DESC`,
     );
   }
 
   async findOne(id: number) {
     const rows = await this.db.query<any[]>(
-      `SELECT p.*, c.name AS category_name
-       FROM products p
-       LEFT JOIN categories c ON c.id = p.category_id
-       WHERE p.id = ?`,
+      `SELECT
+        p.id,
+        p.product_name,
+        p.description,
+        p.price,
+        p.category_id,
+        p.image_url,
+        p.stock,
+        p.status,
+        p.createdAt,
+        p.updatedAt,
+        c.name AS category_name
+      FROM products p
+      LEFT JOIN categories c ON c.id = p.category_id
+      WHERE p.id = ?`,
       [id],
     );
 
@@ -37,9 +59,12 @@ export class ProductsService {
   }
 
   private async validateCategory(categoryId: any) {
-    if (categoryId === null || categoryId === undefined) return;
+    if (categoryId === null || categoryId === undefined) {
+      return;
+    }
 
     const id = Number(categoryId);
+
     if (!Number.isInteger(id) || id < 1) {
       throw new BadRequestException('Invalid category_id');
     }
@@ -54,56 +79,7 @@ export class ProductsService {
     }
   }
 
-  async create(body: any) {
-    const name = String(body.product_name ?? '').trim();
-    const price = Number(body.price);
-    const stock = Number(body.stock ?? 0);
-
-    if (!name) {
-      throw new BadRequestException('product_name is required');
-    }
-
-    if (!Number.isFinite(price) || price < 0) {
-      throw new BadRequestException('Invalid price');
-    }
-
-    if (!Number.isInteger(stock) || stock < 0) {
-      throw new BadRequestException('Invalid stock');
-    }
-
-    await this.validateCategory(body.category_id);
-
-    const status = body.status ?? 'active';
-
-    if (!['active', 'inactive'].includes(status)) {
-      throw new BadRequestException('Invalid product status');
-    }
-
-    const result: any = await this.db.query(
-      `INSERT INTO products
-       (category_id, product_name, description, price,
-        image_url, stock, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [
-        body.category_id ?? null,
-        name,
-        body.description ?? null,
-        price,
-        body.image_url ?? null,
-        stock,
-        status,
-      ],
-    );
-
-    return {
-      message: 'Product created successfully',
-      product: await this.findOne(result.insertId),
-    };
-  }
-
-  async update(id: number, body: any) {
-    const old = await this.findOne(id);
-
+  private validateProduct(body: any) {
     const name = String(body.product_name ?? '').trim();
     const price = Number(body.price);
     const stock = Number(body.stock);
@@ -120,39 +96,91 @@ export class ProductsService {
       throw new BadRequestException('Invalid stock');
     }
 
-    await this.validateCategory(body.category_id);
-
     const status = body.status ?? 'active';
 
     if (!['active', 'inactive'].includes(status)) {
       throw new BadRequestException('Invalid product status');
     }
 
+    return {
+      product_name: name,
+      description: body.description ?? null,
+      price,
+      category_id: body.category_id ?? null,
+      image_url: body.image_url ?? null,
+      stock,
+      status,
+    };
+  }
+
+  async create(body: any) {
+    const product = this.validateProduct({
+      ...body,
+      stock: body.stock ?? 0,
+    });
+
+    await this.validateCategory(product.category_id);
+
+    const result: any = await this.db.query(
+      `INSERT INTO products
+      (
+        product_name,
+        description,
+        price,
+        category_id,
+        image_url,
+        stock,
+        status
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        product.product_name,
+        product.description,
+        product.price,
+        product.category_id,
+        product.image_url,
+        product.stock,
+        product.status,
+      ],
+    );
+
+    return {
+      message: 'Product created successfully',
+      product: await this.findOne(result.insertId),
+    };
+  }
+
+  async update(id: number, body: any) {
+    await this.findOne(id);
+
+    const product = this.validateProduct(body);
+
+    await this.validateCategory(product.category_id);
+
     await this.db.query(
       `UPDATE products SET
-       category_id = ?,
-       product_name = ?,
-       description = ?,
-       price = ?,
-       image_url = ?,
-       stock = ?,
-       status = ?
-       WHERE id = ?`,
+        product_name = ?,
+        description = ?,
+        price = ?,
+        category_id = ?,
+        image_url = ?,
+        stock = ?,
+        status = ?
+      WHERE id = ?`,
       [
-        body.category_id ?? null,
-        name,
-        body.description ?? null,
-        price,
-        body.image_url ?? null,
-        stock,
-        status,
+        product.product_name,
+        product.description,
+        product.price,
+        product.category_id,
+        product.image_url,
+        product.stock,
+        product.status,
         id,
       ],
     );
 
     return {
       message: 'Product updated successfully',
-      previous_stock: old.stock,
       product: await this.findOne(id),
     };
   }
@@ -160,18 +188,13 @@ export class ProductsService {
   async remove(id: number) {
     await this.findOne(id);
 
-    try {
-      await this.db.query(
-        `UPDATE products SET status = 'inactive' WHERE id = ?`,
-        [id],
-      );
-    } catch (error: any) {
-      if (error.code === 'ER_ROW_IS_REFERENCED_2') {
-        throw new ConflictException('Product has existing transactions');
-      }
-      throw error;
-    }
+    await this.db.query(
+      'DELETE FROM products WHERE id = ?',
+      [id],
+    );
 
-    return { message: 'Product archived successfully' };
+    return {
+      message: 'Product deleted successfully',
+    };
   }
 }
