@@ -16,79 +16,110 @@ export class AdminService {
   ) {}
 
   async getOverview() {
-    const [
-      users,
-      products,
-      categories,
-      orders,
-      sales,
-      pendingOrders,
-      lowStock,
-      recentOrders,
-    ] = await Promise.all([
-      this.db.query<any[]>(
-        'SELECT COUNT(*) AS total FROM users',
-      ),
+    try {
+      const [
+        users,
+        products,
+        categories,
+        orders,
+        sales,
+        pendingOrders,
+        lowStock,
+        recentOrders,
+      ] = await Promise.all([
+        // TOTAL USERS
+        this.db.query<any[]>(
+          `SELECT COUNT(*) AS total FROM users`,
+        ),
 
-      this.db.query<any[]>(
-        `SELECT COUNT(*) AS total
-         FROM products
-         WHERE status = 'active'`,
-      ),
+        // ACTIVE PRODUCTS
+        this.db.query<any[]>(
+          `SELECT COUNT(*) AS total
+           FROM products
+           WHERE status = 'active'`,
+        ),
 
-      this.db.query<any[]>(
-        `SELECT COUNT(*) AS total
-         FROM categories
-         WHERE is_active = 1`,
-      ),
+        // ACTIVE CATEGORIES
+        this.db.query<any[]>(
+          `SELECT COUNT(*) AS total
+           FROM categories
+           WHERE is_active = 1`,
+        ),
 
-      this.db.query<any[]>(
-        'SELECT COUNT(*) AS total FROM orders',
-      ),
+        // TOTAL ORDERS
+        this.db.query<any[]>(
+          `SELECT COUNT(*) AS total FROM orders`,
+        ),
 
-      this.db.query<any[]>(
-        `SELECT COALESCE(SUM(total_amount), 0) AS total
-         FROM orders
-         WHERE order_status IN ('ready', 'completed')`,
-      ),
+        // TOTAL SALES
+        this.db.query<any[]>(
+          `SELECT COALESCE(SUM(totalAmount), 0) AS total
+           FROM orders
+           WHERE status IN ('ready', 'completed')`,
+        ),
 
-      this.db.query<any[]>(
-        `SELECT COUNT(*) AS total
-         FROM orders
-         WHERE order_status = 'pending'`,
-      ),
+        // PENDING ORDERS
+        this.db.query<any[]>(
+          `SELECT COUNT(*) AS total
+           FROM orders
+           WHERE status = 'pending'`,
+        ),
 
-      this.db.query<any[]>(
-        `SELECT id, product_name, stock
-         FROM products
-         WHERE stock <= 10
-         AND status = 'active'
-         ORDER BY stock ASC`,
-      ),
+        // LOW STOCK PRODUCTS
+        this.db.query<any[]>(
+          `SELECT
+             id,
+             product_name,
+             stock,
+             price,
+             image_url
+           FROM products
+           WHERE stock <= 10
+           AND status = 'active'
+           ORDER BY stock ASC`,
+        ),
 
-      this.db.query<any[]>(
-        `SELECT o.id, o.user_id, u.username,
-         o.total_amount, o.order_status, o.created_at
-         FROM orders o
-         LEFT JOIN users u ON u.id = o.user_id
-         ORDER BY o.id DESC
-         LIMIT 8`,
-      ),
-    ]);
+        // RECENT ORDERS
+        this.db.query<any[]>(
+          `SELECT
+             o.id,
+             o.customerId,
+             c.name AS customer_name,
+             c.email AS customer_email,
+             c.phone AS customer_phone,
+             o.totalAmount,
+             o.status,
+             o.createdAt
+           FROM orders o
+           LEFT JOIN customers c
+             ON c.id = o.customerId
+           ORDER BY o.createdAt DESC
+           LIMIT 8`,
+        ),
+      ]);
 
-    return {
-      statistics: {
-        total_users: users[0].total,
-        total_products: products[0].total,
-        total_categories: categories[0].total,
-        total_orders: orders[0].total,
-        total_sales: Number(sales[0].total),
-        pending_orders: pendingOrders[0].total,
-      },
+      return {
+        statistics: {
+          total_users: Number(users[0].total),
+          total_products: Number(products[0].total),
+          total_categories: Number(categories[0].total),
+          total_orders: Number(orders[0].total),
+          total_sales: Number(sales[0].total),
+          pending_orders: Number(pendingOrders[0].total),
+        },
 
-      low_stock_products: lowStock,
-      recent_orders: recentOrders,
-    };
+        low_stock_products: lowStock,
+
+        recent_orders: recentOrders,
+      };
+    } catch (error) {
+      console.error(
+        'ADMIN OVERVIEW DATABASE ERROR:',
+        error,
+      );
+
+      throw error;
+    }
   }
 
   async getUsers() {
