@@ -95,9 +95,7 @@ export class ProductsService {
     const stock = Number(body.stock ?? 0);
 
     if (!name) {
-      throw new BadRequestException(
-        'product_name is required',
-      );
+      throw new BadRequestException('product_name is required');
     }
 
     if (!Number.isFinite(price) || price < 0) {
@@ -111,9 +109,7 @@ export class ProductsService {
     const status = body.status ?? 'active';
 
     if (!['active', 'inactive'].includes(status)) {
-      throw new BadRequestException(
-        'Invalid product status',
-      );
+      throw new BadRequestException('Invalid product status');
     }
 
     return {
@@ -162,7 +158,7 @@ export class ProductsService {
     };
   }
 
-  // UPDATE PRODUCT (PUT)
+  // UPDATE PRODUCT
   async update(id: number, body: any) {
     await this.findOne(id);
 
@@ -204,13 +200,34 @@ export class ProductsService {
   async remove(id: number) {
     await this.findOne(id);
 
-    await this.db.query(
-      'DELETE FROM products WHERE id = ?',
-      [id],
-    );
+    try {
+      await this.db.query(
+        'DELETE FROM products WHERE id = ?',
+        [id],
+      );
 
-    return {
-      message: 'Product deleted successfully',
-    };
+      return {
+        message: 'Product deleted successfully',
+      };
+    } catch (error: any) {
+      console.error('PRODUCT DELETE DATABASE ERROR:', {
+        productId: id,
+        code: error?.code,
+        errno: error?.errno,
+        sqlMessage: error?.sqlMessage,
+        message: error?.message,
+      });
+
+      if (
+        error?.code === 'ER_ROW_IS_REFERENCED_2' ||
+        error?.errno === 1451
+      ) {
+        throw new BadRequestException(
+          'This product is linked to existing records and cannot be permanently deleted.',
+        );
+      }
+
+      throw error;
+    }
   }
 }
