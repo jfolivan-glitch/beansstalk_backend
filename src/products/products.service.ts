@@ -1,4 +1,3 @@
-
 import {
   Injectable,
   NotFoundException,
@@ -218,49 +217,31 @@ export class ProductsService {
     };
   }
 
-  // SOFT DELETE PRODUCT
+  // PERMANENTLY DELETE PRODUCT
   async remove(id: number) {
-    const product = await this.findOne(id);
+    await this.findOne(id);
 
-    if (String(product.status).toLowerCase() === 'inactive') {
-      throw new BadRequestException(
-        'Product is already inactive',
+    try {
+      await this.db.query(
+        `DELETE FROM products WHERE id = ?`,
+        [id],
       );
+
+      return {
+        message: 'Product deleted successfully',
+        productId: id,
+      };
+    } catch (error: any) {
+      if (
+        error.code === 'ER_ROW_IS_REFERENCED_2' ||
+        error.errno === 1451
+      ) {
+        throw new BadRequestException(
+          'This product cannot be permanently deleted because it is linked to existing orders.',
+        );
+      }
+
+      throw error;
     }
-
-    await this.db.query(
-      `UPDATE products
-       SET status = 'inactive'
-       WHERE id = ?`,
-      [id],
-    );
-
-    return {
-      message: 'Product deactivated successfully',
-      productId: id,
-    };
-  }
-
-  // RESTORE PRODUCT
-  async restore(id: number) {
-    const product = await this.findOne(id);
-
-    if (String(product.status).toLowerCase() === 'active') {
-      throw new BadRequestException(
-        'Product is already active',
-      );
-    }
-
-    await this.db.query(
-      `UPDATE products
-       SET status = 'active'
-       WHERE id = ?`,
-      [id],
-    );
-
-    return {
-      message: 'Product restored successfully',
-      product: await this.findOne(id),
-    };
   }
 }

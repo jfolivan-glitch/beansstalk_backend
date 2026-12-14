@@ -1,4 +1,3 @@
-
 import {
   Controller,
   Get,
@@ -17,7 +16,9 @@ import { AdminGuard } from '../admin/admin.guard';
 
 @Controller('products')
 export class ProductsController {
-  constructor(private readonly service: ProductsService) {}
+  constructor(
+    private readonly service: ProductsService,
+  ) {}
 
   // GET ALL PRODUCTS
   @Get()
@@ -33,7 +34,9 @@ export class ProductsController {
 
   // GET PRODUCT BY ID
   @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
+  findOne(
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     return this.service.findOne(id);
   }
 
@@ -54,17 +57,12 @@ export class ProductsController {
     return this.service.update(id, body);
   }
 
-  // SOFT DELETE PRODUCT
+  // PERMANENT DELETE PRODUCT
   @Delete(':id')
   @UseGuards(JwtAuthGuard, AdminGuard)
-  remove(@Param('id', ParseIntPipe) id: number) {
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     return this.service.remove(id);
-  }
-
-  // RESTORE PRODUCT
-  @Put(':id/restore')
-  @UseGuards(JwtAuthGuard, AdminGuard)
-  restore(@Param('id', ParseIntPipe) id: number) {
-    return this.service.restore(id);
   }
 }
