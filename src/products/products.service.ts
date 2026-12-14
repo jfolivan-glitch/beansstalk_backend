@@ -32,6 +32,28 @@ export class ProductsService {
     );
   }
 
+  // GET ACTIVE PRODUCTS ONLY
+  async findActive() {
+    return this.db.query(
+      `SELECT
+        p.id,
+        p.product_name,
+        p.description,
+        p.price,
+        p.category_id,
+        p.image_url,
+        p.stock,
+        p.status,
+        p.createdAt,
+        p.updatedAt,
+        c.name AS category_name
+      FROM products p
+      LEFT JOIN categories c ON c.id = p.category_id
+      WHERE LOWER(p.status) = 'active'
+      ORDER BY p.id DESC`,
+    );
+  }
+
   // GET PRODUCT BY ID
   async findOne(id: number) {
     const rows = await this.db.query<any[]>(
@@ -106,7 +128,7 @@ export class ProductsService {
       throw new BadRequestException('Invalid stock');
     }
 
-    const status = body.status ?? 'active';
+    const status = String(body.status ?? 'active').toLowerCase();
 
     if (!['active', 'inactive'].includes(status)) {
       throw new BadRequestException('Invalid product status');
@@ -196,38 +218,49 @@ export class ProductsService {
     };
   }
 
-  // DELETE PRODUCT
+  // SOFT DELETE PRODUCT
   async remove(id: number) {
-    await this.findOne(id);
+    const product = await this.findOne(id);
 
-    try {
-      await this.db.query(
-        'DELETE FROM products WHERE id = ?',
-        [id],
+    if (String(product.status).toLowerCase() === 'inactive') {
+      throw new BadRequestException(
+        'Product is already inactive',
       );
-
-      return {
-        message: 'Product deleted successfully',
-      };
-    } catch (error: any) {
-      console.error('PRODUCT DELETE DATABASE ERROR:', {
-        productId: id,
-        code: error?.code,
-        errno: error?.errno,
-        sqlMessage: error?.sqlMessage,
-        message: error?.message,
-      });
-
-      if (
-        error?.code === 'ER_ROW_IS_REFERENCED_2' ||
-        error?.errno === 1451
-      ) {
-        throw new BadRequestException(
-          'This product is linked to existing records and cannot be permanently deleted.',
-        );
-      }
-
-      throw error;
     }
+
+    await this.db.query(
+      `UPDATE products
+       SET status = 'inactive'
+       WHERE id = ?`,
+      [id],
+    );
+
+    return {
+      message: 'Product deactivated successfully',
+      productId: id,
+    };
+  }
+
+  // RESTORE PRODUCT
+  async restore(id: number) {
+    const product = await this.findOne(id);
+
+    if (String(product.status).toLowerCase() === 'active') {
+      throw new BadRequestException(
+        'Product is already active',
+      );
+    }
+
+    await this.db.query(
+      `UPDATE products
+       SET status = 'active'
+       WHERE id = ?`,
+      [id],
+    );
+
+    return {
+      message: 'Product restored successfully',
+      product: await this.findOne(id),
+    };
   }
 }
